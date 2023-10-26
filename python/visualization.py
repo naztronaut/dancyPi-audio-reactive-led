@@ -10,6 +10,7 @@ import led
 import sys
 
 visualization_type = sys.argv[1]
+scroll_divisor_config = 4 if sys.argv[1] == "scroll_quad" else 2
 
 _time_prev = time.time() * 1000.0
 """The previous time that the frames_per_second() function was called"""
@@ -100,7 +101,9 @@ common_mode = dsp.ExpFilter(np.tile(0.01, config.N_PIXELS // 2),
                        alpha_decay=0.99, alpha_rise=0.01)
 p_filt = dsp.ExpFilter(np.tile(1, (3, config.N_PIXELS // 2)),
                        alpha_decay=0.1, alpha_rise=0.99)
-p = np.tile(1.0, (3, config.N_PIXELS // 2))
+# scroll_divisor_config config is set to 2 if scroll_quad is sent in the arg
+p = np.tile(1.0, (3, config.N_PIXELS // scroll_divisor_config))
+
 gain = dsp.ExpFilter(np.tile(0.01, config.N_FFT_BINS),
                      alpha_decay=0.001, alpha_rise=0.99)
 
@@ -126,6 +129,49 @@ def visualize_scroll(y):
     # Update the LED strip
     return np.concatenate((p[:, ::-1], p), axis=1)
 
+def visualize_scroll_quad(y):
+    """Effect that originates in two center points and scrolls outwards
+    Should only be used with LED count that is divisible by 4
+    """
+    global p
+    y = y**2.0
+    gain.update(y)
+    y /= gain.value
+    y *= 255.0
+    r = int(np.max(y[:len(y) // 3]))
+    g = int(np.max(y[len(y) // 3: 2 * len(y) // 3]))
+    b = int(np.max(y[2 * len(y) // 3:]))
+    # Scrolling effect window
+    p[:, 1:] = p[:, :-1]
+    p *= 0.98
+    p = gaussian_filter1d(p, sigma=0.2)
+    # Create new color originating at the center
+    p[0, 0] = r
+    p[1, 0] = g
+    p[2, 0] = b
+    # Update the LED strip
+    return np.concatenate((p[:, ::-1], p, p[:, ::-1], p), axis=1)
+
+def visualize_scroll_in(y):
+    """Effect that originates in the outside and scrolls inwards"""
+    global p
+    y = y**2.0
+    gain.update(y)
+    y /= gain.value
+    y *= 255.0
+    r = int(np.max(y[:len(y) // 3]))
+    g = int(np.max(y[len(y) // 3: 2 * len(y) // 3]))
+    b = int(np.max(y[2 * len(y) // 3:]))
+    # Scrolling effect window
+    p[:, 1:] = p[:, :-1]
+    p *= 0.98
+    p = gaussian_filter1d(p, sigma=0.2)
+    # Create new color originating at the center
+    p[0, 0] = r
+    p[1, 0] = g
+    p[2, 0] = b
+    # Update the LED strip
+    return np.concatenate((p[:, :], p[:, ::-1]), axis=1)
 
 def visualize_energy(y):
     """Effect that expands from the center with increasing sound energy"""
@@ -257,111 +303,118 @@ elif sys.argv[1] == "energy":
         visualization_type = visualize_energy
 elif sys.argv[1] == "scroll":
         visualization_type = visualize_scroll
+elif sys.argv[1] == "scroll_in":
+        visualization_type = visualize_scroll_in
+elif sys.argv[1] == "scroll_quad":
+        visualization_type = visualize_scroll_quad
+
 else:
         visualization_type = visualize_spectrum
 
 visualization_effect = visualization_type
 """Visualization effect to display on the LED strip"""
 
+def use_gui():
+    import pyqtgraph as pg
+    from pyqtgraph.Qt import QtGui, QtCore
+    # Create GUI window
+    app = QtGui.QApplication([])
+    view = pg.GraphicsView()
+    layout = pg.GraphicsLayout(border=(100,100,100))
+    view.setCentralItem(layout)
+    view.show()
+    view.setWindowTitle('Visualization')
+    view.resize(800,600)
+    # Mel filterbank plot
+    fft_plot = layout.addPlot(title='Filterbank Output', colspan=3)
+    fft_plot.setRange(yRange=[-0.1, 1.2])
+    fft_plot.disableAutoRange(axis=pg.ViewBox.YAxis)
+    x_data = np.array(range(1, config.N_FFT_BINS + 1))
+    mel_curve = pg.PlotCurveItem()
+    mel_curve.setData(x=x_data, y=x_data*0)
+    fft_plot.addItem(mel_curve)
+    # Visualization plot
+    layout.nextRow()
+    led_plot = layout.addPlot(title='Visualization Output', colspan=3)
+    led_plot.setRange(yRange=[-5, 260])
+    led_plot.disableAutoRange(axis=pg.ViewBox.YAxis)
+    # Pen for each of the color channel curves
+    r_pen = pg.mkPen((255, 30, 30, 200), width=4)
+    g_pen = pg.mkPen((30, 255, 30, 200), width=4)
+    b_pen = pg.mkPen((30, 30, 255, 200), width=4)
+    # Color channel curves
+    r_curve = pg.PlotCurveItem(pen=r_pen)
+    g_curve = pg.PlotCurveItem(pen=g_pen)
+    b_curve = pg.PlotCurveItem(pen=b_pen)
+    # Define x data
+    x_data = np.array(range(1, config.N_PIXELS + 1))
+    r_curve.setData(x=x_data, y=x_data*0)
+    g_curve.setData(x=x_data, y=x_data*0)
+    b_curve.setData(x=x_data, y=x_data*0)
+    # Add curves to plot
+    led_plot.addItem(r_curve)
+    led_plot.addItem(g_curve)
+    led_plot.addItem(b_curve)
+    # Frequency range label
+    freq_label = pg.LabelItem('')
+    # Frequency slider
+    def freq_slider_change(tick):
+        minf = freq_slider.tickValue(0)**2.0 * (config.MIC_RATE / 2.0)
+        maxf = freq_slider.tickValue(1)**2.0 * (config.MIC_RATE / 2.0)
+        t = 'Frequency range: {:.0f} - {:.0f} Hz'.format(minf, maxf)
+        freq_label.setText(t)
+        config.MIN_FREQUENCY = minf
+        config.MAX_FREQUENCY = maxf
+        dsp.create_mel_bank()
+    freq_slider = pg.TickSliderItem(orientation='bottom', allowAdd=False)
+    freq_slider.addTick((config.MIN_FREQUENCY / (config.MIC_RATE / 2.0))**0.5)
+    freq_slider.addTick((config.MAX_FREQUENCY / (config.MIC_RATE / 2.0))**0.5)
+    freq_slider.tickMoveFinished = freq_slider_change
+    freq_label.setText('Frequency range: {} - {} Hz'.format(
+        config.MIN_FREQUENCY,
+        config.MAX_FREQUENCY))
+    # Effect selection
+    active_color = '#16dbeb'
+    inactive_color = '#FFFFFF'
+    def energy_click(x):
+        global visualization_effect
+        visualization_effect = visualize_energy
+        energy_label.setText('Energy', color=active_color)
+        scroll_label.setText('Scroll', color=inactive_color)
+        spectrum_label.setText('Spectrum', color=inactive_color)
+    def scroll_click(x):
+        global visualization_effect
+        visualization_effect = visualize_scroll
+        energy_label.setText('Energy', color=inactive_color)
+        scroll_label.setText('Scroll', color=active_color)
+        spectrum_label.setText('Spectrum', color=inactive_color)
+    def spectrum_click(x):
+        global visualization_effect
+        visualization_effect = visualize_spectrum
+        energy_label.setText('Energy', color=inactive_color)
+        scroll_label.setText('Scroll', color=inactive_color)
+        spectrum_label.setText('Spectrum', color=active_color)
+    # Create effect "buttons" (labels with click event)
+    energy_label = pg.LabelItem('Energy')
+    scroll_label = pg.LabelItem('Scroll')
+    spectrum_label = pg.LabelItem('Spectrum')
+    energy_label.mousePressEvent = energy_click
+    scroll_label.mousePressEvent = scroll_click
+    spectrum_label.mousePressEvent = spectrum_click
+    energy_click(0)
+    # Layout
+    layout.nextRow()
+    layout.addItem(freq_label, colspan=3)
+    layout.nextRow()
+    layout.addItem(freq_slider, colspan=3)
+    layout.nextRow()
+    layout.addItem(energy_label)
+    layout.addItem(scroll_label)
+    layout.addItem(spectrum_label)
 
 if __name__ == '__main__':
     if config.USE_GUI:
-        import pyqtgraph as pg
-        from pyqtgraph.Qt import QtGui, QtCore
-        # Create GUI window
-        app = QtGui.QApplication([])
-        view = pg.GraphicsView()
-        layout = pg.GraphicsLayout(border=(100,100,100))
-        view.setCentralItem(layout)
-        view.show()
-        view.setWindowTitle('Visualization')
-        view.resize(800,600)
-        # Mel filterbank plot
-        fft_plot = layout.addPlot(title='Filterbank Output', colspan=3)
-        fft_plot.setRange(yRange=[-0.1, 1.2])
-        fft_plot.disableAutoRange(axis=pg.ViewBox.YAxis)
-        x_data = np.array(range(1, config.N_FFT_BINS + 1))
-        mel_curve = pg.PlotCurveItem()
-        mel_curve.setData(x=x_data, y=x_data*0)
-        fft_plot.addItem(mel_curve)
-        # Visualization plot
-        layout.nextRow()
-        led_plot = layout.addPlot(title='Visualization Output', colspan=3)
-        led_plot.setRange(yRange=[-5, 260])
-        led_plot.disableAutoRange(axis=pg.ViewBox.YAxis)
-        # Pen for each of the color channel curves
-        r_pen = pg.mkPen((255, 30, 30, 200), width=4)
-        g_pen = pg.mkPen((30, 255, 30, 200), width=4)
-        b_pen = pg.mkPen((30, 30, 255, 200), width=4)
-        # Color channel curves
-        r_curve = pg.PlotCurveItem(pen=r_pen)
-        g_curve = pg.PlotCurveItem(pen=g_pen)
-        b_curve = pg.PlotCurveItem(pen=b_pen)
-        # Define x data
-        x_data = np.array(range(1, config.N_PIXELS + 1))
-        r_curve.setData(x=x_data, y=x_data*0)
-        g_curve.setData(x=x_data, y=x_data*0)
-        b_curve.setData(x=x_data, y=x_data*0)
-        # Add curves to plot
-        led_plot.addItem(r_curve)
-        led_plot.addItem(g_curve)
-        led_plot.addItem(b_curve)
-        # Frequency range label
-        freq_label = pg.LabelItem('')
-        # Frequency slider
-        def freq_slider_change(tick):
-            minf = freq_slider.tickValue(0)**2.0 * (config.MIC_RATE / 2.0)
-            maxf = freq_slider.tickValue(1)**2.0 * (config.MIC_RATE / 2.0)
-            t = 'Frequency range: {:.0f} - {:.0f} Hz'.format(minf, maxf)
-            freq_label.setText(t)
-            config.MIN_FREQUENCY = minf
-            config.MAX_FREQUENCY = maxf
-            dsp.create_mel_bank()
-        freq_slider = pg.TickSliderItem(orientation='bottom', allowAdd=False)
-        freq_slider.addTick((config.MIN_FREQUENCY / (config.MIC_RATE / 2.0))**0.5)
-        freq_slider.addTick((config.MAX_FREQUENCY / (config.MIC_RATE / 2.0))**0.5)
-        freq_slider.tickMoveFinished = freq_slider_change
-        freq_label.setText('Frequency range: {} - {} Hz'.format(
-            config.MIN_FREQUENCY,
-            config.MAX_FREQUENCY))
-        # Effect selection
-        active_color = '#16dbeb'
-        inactive_color = '#FFFFFF'
-        def energy_click(x):
-            global visualization_effect
-            visualization_effect = visualize_energy
-            energy_label.setText('Energy', color=active_color)
-            scroll_label.setText('Scroll', color=inactive_color)
-            spectrum_label.setText('Spectrum', color=inactive_color)
-        def scroll_click(x):
-            global visualization_effect
-            visualization_effect = visualize_scroll
-            energy_label.setText('Energy', color=inactive_color)
-            scroll_label.setText('Scroll', color=active_color)
-            spectrum_label.setText('Spectrum', color=inactive_color)
-        def spectrum_click(x):
-            global visualization_effect
-            visualization_effect = visualize_spectrum
-            energy_label.setText('Energy', color=inactive_color)
-            scroll_label.setText('Scroll', color=inactive_color)
-            spectrum_label.setText('Spectrum', color=active_color)
-        # Create effect "buttons" (labels with click event)
-        energy_label = pg.LabelItem('Energy')
-        scroll_label = pg.LabelItem('Scroll')
-        spectrum_label = pg.LabelItem('Spectrum')
-        energy_label.mousePressEvent = energy_click
-        scroll_label.mousePressEvent = scroll_click
-        spectrum_label.mousePressEvent = spectrum_click
-        energy_click(0)
-        # Layout
-        layout.nextRow()
-        layout.addItem(freq_label, colspan=3)
-        layout.nextRow()
-        layout.addItem(freq_slider, colspan=3)
-        layout.nextRow()
-        layout.addItem(energy_label)
-        layout.addItem(scroll_label)
-        layout.addItem(spectrum_label)
+        use_gui()
     # Initialize LEDs
     led.update()
     # Start listening to live audio stream
